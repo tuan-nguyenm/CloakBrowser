@@ -100,6 +100,8 @@ services:
       # Passed through from the host environment or .env when set. Without it,
       # run `cloakbrowser login` once (see above); the key is kept in browser-cache.
       - CLOAKBROWSER_LICENSE_KEY
+      # false = keep the build already in browser-cache and skip update checks.
+      - CLOAKBROWSER_AUTO_UPDATE
     volumes:
       # The browser binary has to live on a volume: tmpfs mounts are noexec.
       - browser-cache:/home/cloak/.cloakbrowser
