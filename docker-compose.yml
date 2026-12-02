@@ -1,0 +1,129 @@
+# Hardened Docker setup for CloakBrowser (CDP server mode).
+#
+#   cp .env.example .env        # set CLOAKBROWSER_LICENSE_KEY
+#   docker compose up --build   # CDP on http://localhost:9222
+#
+#   # One-off commands in the same sandbox, without the server running:
+#   docker compose run --rm cloakbrowser cloakbrowser login   # get a free key
+#   docker compose run --rm cloakbrowser cloaktest
+#   docker compose run --rm cloakbrowser python examples/basic.py
+#   # While the server is up, use `docker compose exec cloakbrowser ...` instead:
+#   # a second container would share the network namespace and with it the
+#   # server's X display.
+#
+# The browser is a closed-source binary that runs without Chromium's sandbox, so
+# this file treats the container as possibly hostile and limits what it can
+# touch:
+#
+#   network     All traffic leaves through the egress-firewall sidecar. The
+#               public internet is reachable. The Docker host, other containers,
+#               the LAN and private or VPN address space are not. EGRESS_ALLOW
+#               opens single exceptions, for example a proxy on your LAN.
+#   privileges  Unprivileged user, no capabilities, no privilege escalation,
+#               read-only root filesystem, bounded memory and process count.
+#   files       Nothing from the host is mounted. State lives in two named
+#               volumes: the downloaded browser and license key in
+#               browser-cache, browser profiles in profiles.
+#   access      CDP is published on 127.0.0.1 only. It has no authentication
+#               and gives full control of the browser, so keep it that way.
+#
+# It does not protect what you do inside the browser: logins, cookies and proxy
+# credentials are all visible to it, and with public internet access anything it
+# can see can still be sent out.
+
+x-sidecar-image: &sidecar-image
+  image: cloakbrowser-egress-firewall:local
+  build: ./docker/egress-firewall
+
+services:
+  # Owns the network namespace the browser runs in and filters what leaves it.
+  # Published ports belong here because the namespace does.
+  egress-firewall:
+    <<: *sidecar-image
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      INGRESS_TCP_PORTS: "9222"
+      EGRESS_ALLOW: ${EGRESS_ALLOW:-}
+    # Public resolvers, so names that only exist on your internal DNS do not
+    # resolve inside the container. The browser shares this resolver config.
+    dns:
+      - ${EGRESS_DNS_1:-1.1.1.1}
+      - ${EGRESS_DNS_2:-9.9.9.9}
+    ports:
+      - "127.0.0.1:${CDP_PORT:-9222}:9222"
+    healthcheck:
+      test: ["CMD", "nft", "list", "table", "inet", "egress_firewall"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  # One-shot: hands the named volumes to the unprivileged user the browser runs
+  # as. Docker creates them owned by root.
+  volume-init:
+    <<: *sidecar-image
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for dir in /home/cloak/.cloakbrowser /profiles; do
+          [ "$$(stat -c %u:%g "$$dir")" = "10001:10001" ] || chown -R 10001:10001 "$$dir"
+        done
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - browser-cache:/home/cloak/.cloakbrowser
+      - profiles:/profiles
+
+  cloakbrowser:
+    build: .
+    init: true
+    user: "10001:10001"
+    # cloakserve deletes a seed's profile when it closes; add --keep-profiles to
+    # keep cookies and logins between sessions.
+    command: ["cloakserve", "--data-dir=/profiles"]
+    network_mode: "service:egress-firewall"
+    depends_on:
+      egress-firewall:
+        condition: service_healthy
+        restart: true
+      volume-init:
+        condition: service_completed_successfully
+    environment:
+      - HOME=/home/cloak
+      # Passed through from the host environment or .env when set. Without it,
+      # run `cloakbrowser login` once (see above); the key is kept in browser-cache.
+      - CLOAKBROWSER_LICENSE_KEY
+    volumes:
+      # The browser binary has to live on a volume: tmpfs mounts are noexec.
+      - browser-cache:/home/cloak/.cloakbrowser
+      - profiles:/profiles
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=1g
+      # X servers only create this directory as root; without it they fall back to
+      # an abstract socket and log an error.
+      - /tmp/.X11-unix:mode=1777
+      - /home/cloak:uid=10001,gid=10001,mode=0700,size=512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 4096
+    mem_limit: ${CLOAKBROWSER_MEM_LIMIT:-4g}
+    shm_size: 1gb
+    healthcheck:
+      # "/" reports status without launching a browser; /json/version would start one.
+      test: ["CMD", "curl", "-fsS", "http://localhost:9222/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  browser-cache:
+  profiles:
