@@ -10,13 +10,15 @@ The browser is a closed-source binary that runs without Chromium's sandbox, so t
 
 - Never publish a port without the loopback address: no `-p 9222:9222`, no `-p 8080:8080`, no `0.0.0.0`.
 - Keep the `127.0.0.1:` prefix on the `ports:` entry. If 9222 is taken, change the host port with `CDP_PORT` in `.env`.
-- Do not expose CDP beyond this machine by another route, such as a tunnel or a reverse proxy.
+- When it runs on a server, reach it through an SSH tunnel (`ssh -L 9222:127.0.0.1:9222 user@server`). Do not change the binding to make it reachable.
+- Do not expose CDP beyond the machine by any other route, such as a public tunnel or a reverse proxy.
 
 ## 2. Mount nothing from the host
 
 - State lives in the named volumes `browser-cache` and `profiles`. Do not replace them with host paths.
 - Never mount the home directory or anything under it, and never mount the Docker socket.
-- Never use `--privileged`, and do not remove the hardening in the compose file: the unprivileged `user`, `cap_drop`, `read_only`, `security_opt`, and the `egress-firewall` service the browser's network runs through.
+- Never use `--privileged`, and do not remove the hardening in the compose file: the unprivileged `user`, `cap_drop`, `read_only`, `security_opt`, the `host-addresses` helper, and the `egress-firewall` service the browser's network runs through.
+- Do not add a `restart:` policy. After a daemon restart Docker would start the container without waiting for the firewall. Start the stack with `docker compose up -d`, from a systemd unit if it should come up at boot.
 - To run your own automation, keep the script on the host and connect to the container over CDP (`connect_over_cdp("http://127.0.0.1:9222")`) rather than mounting a script directory.
 
 ## 3. Authentication
